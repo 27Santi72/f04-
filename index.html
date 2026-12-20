@@ -1,0 +1,471 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="F04 Firma">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-vzsksaR0pi4TFhWish2sSIXsAsJ2OP5ng9nMxXVQw1o='; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; connect-src 'none'; object-src 'none'">
+<title>GENESIS · F04 Firma</title>
+<style>
+*{box-sizing:border-box}[hidden]{display:none!important}
+:root{color-scheme:dark}body{margin:0;background:#092533;color:#f3f9ff;font:1rem/1.45 -apple-system,sans-serif}
+main{max-width:32rem;margin:auto;padding:24px}h1{font-size:1.7rem;margin:6px 0 12px}p,small{color:#b5cbd6}
+.row{display:flex;justify-content:space-between;gap:10px;border-top:1px solid #35535f;padding:10px 0;font-size:.95rem}
+.row b{font:500 .9rem ui-monospace,Menlo,monospace;text-align:right;overflow-wrap:anywhere}
+button,label.b{display:block;text-align:center;width:100%;border:0;border-radius:12px;padding:16px;margin:14px 0;font:650 1.05rem -apple-system,sans-serif;background:#70f0cc;color:#07322f}
+button.no{background:#ffcb86}textarea{width:100%;background:#051f2b;color:#f3f9ff;border:1px solid #35535f;border-radius:8px;padding:10px;font:.85rem ui-monospace,Menlo,monospace}
+footer{margin-top:22px;color:#b5cbd6;font:.8rem ui-monospace,Menlo,monospace}
+</style></head><body><main>
+<section id="instalar" hidden><h1>Añade esta página a la pantalla de inicio</h1><p>Compartir → «Añadir a pantalla de inicio». Después ábrela desde ese icono. Fuera de ese modo no se crea ni se usa ninguna clave.</p></section>
+<section id="vincular" hidden><h1>Crear la clave del titular</h1><p>Se crea una sola vez. La clave privada no sale de este iPhone.</p><button id="crear">Crear clave</button></section>
+<section id="vinculado" hidden><h1>Clave creada</h1><p>Huella completa de la clave pública (léela a Supervisión por otra vía):</p><pre id="huella" style="font:1rem ui-monospace,Menlo,monospace;white-space:pre"></pre><p>Envía este recibo a Supervisión para que fije la clave pública.</p><textarea id="vrecibo" rows="5" readonly></textarea><button id="copiar1">Copiar recibo</button></section>
+<section id="esperar" hidden><h1>Esperando solicitud</h1><p>Abre el archivo de solicitud (F04R1 o F04O1) recibido del Mac.</p><label class="b" for="archivo">Abrir solicitud</label><input id="archivo" type="file" hidden></section>
+<section id="revisar" hidden><h1>¿Firmas esta escritura?</h1>
+<div class="row"><span>Actor</span><b id="d_actor"></b></div><div class="row"><span>Fase</span><b id="d_fase"></b></div>
+<div class="row"><span>Orden n</span><b id="d_n"></b></div><div class="row"><span>Reserva</span><b id="d_res"></b></div>
+<div class="row"><span>Datos</span><b id="d_bytes"></b></div><div class="row"><span>Destino</span><b id="d_dest"></b></div>
+<div class="row"><span>Vigencia</span><b id="d_vig"></b></div>
+<p>Compara con lo que Supervisión te indicó. Si algo no coincide, rechaza.</p>
+<button id="firmar">Firmar</button><button id="rechazar" class="no">Rechazar</button></section>
+<section id="hecho" hidden><h1>Firmada</h1><p>Copia la firma y pégala en el Mac.</p><textarea id="salida" rows="4" readonly></textarea><button id="copiar2">Copiar firma</button></section>
+<section id="fallo" hidden><h1>Detenido</h1><div class="row"><span>Código</span><b id="codigo"></b></div><p>Se ha detenido el proceso. Conserva el código y evita repetir la solicitud.</p></section>
+<footer>F04V2 · <span id="pie">sin clave</span></footer>
+</main><script>"use strict";
+// GENESIS F04V2 r4 ENSAYO · Firmante del titular. Fase A vincula; fase B opera. Misma URL ⇒ misma clave.
+// Detención persistente: rechazo del titular y todo fallo posterior al consumo en firmar/firmarAlta.
+// Fallos en preparar/prepararAlta (antes de consumir) solo rechazan esa solicitud.
+// Bloque A = firmante.mjs (paquete 18-dic, d516ed4b…) sin cambios salvo quitar "export".
+// Bloque B = custodia persistente, registro de uso único y pantalla del titular.
+(() => {
+// ---------- Referencias fijadas (huella de esta página) ----------
+// Fase A (vincular): solo PLAN. Fase B (operar): las cinco restantes, tras emitirse la política
+// de la nueva instalación, que a su vez necesita la clave pública del titular (roles.Titular).
+const PLAN        = "6f44bf7650f2140149e2787a084a4ce515d5f6bd8899aed6bbc9adb1f1614a3b"; // orden.py ORDEN
+const INSTALACION = "0000000000000000000000000000000000000000000000000000000000000000"; // politica.instalacion
+const ORIGEN      = "0000000000000000000000000000000000000000000000000000000000000000"; // contexto.origen de F04R1 (directo.h(puerto.o))
+const POLITICA    = "0000000000000000000000000000000000000000000000000000000000000000"; // t.digest(politica)
+const GENERACION  = "0000000000000000000000000000000000000000000000000000000000000000"; // politica.generacion
+const ALTA        = "0000000000000000000000000000000000000000000000000000000000000000"; // h(origen) que firma el Titular en extremos.iniciar
+const AMBITO = "F04-EXCLUSION-DARWIN-7";
+const MODO   = "OPERATIVO"; // "ENSAYO" en la copia de laboratorio: otro almacén y otro prefijo de recibo
+const PREFIJO = MODO==="ENSAYO" ? "F04V2E." : "F04V2.";
+// ---------- Bloque A ----------
+const enc = new TextEncoder();
+const utf8 = s => enc.encode(s);
+const campana = "GENESIS-P4-20261218-PROSPECTIVA-01";
+const huellas = ["derecho","instalacion","origen","peticion","plan","reserva","sha256"];
+const enteros = ["desde_ns","hasta_ns","n","tamano"];
+const campo = [...huellas,...enteros,"actor","bucket","campana","ruta","slot"].sort();
+const hex = raw=> Array.from(new Uint8Array(raw), b=>b.toString(16).padStart(2,"0")).join("");
+const hash = async raw=>hex(await crypto.subtle.digest("SHA-256",raw));
+const exigir = (ok,code)=>{ if(!ok) throw new Error("HOLD_MOVIL_"+code); };
+const pin = x=>typeof x==="string"&&/^[0-9a-f]{64}$/.test(x)&&x!=="0".repeat(64);
+const igual = (a,b)=>a instanceof Uint8Array && b instanceof Uint8Array &&
+   a.length===b.length && a.every((x,i)=>b[i]===x);
+
+function formato(c){
+  exigir(c && Object.keys(c).sort().join("|")===campo.join("|") &&
+    campo.every(k=>Object.hasOwn(c,k)&&typeof c[k]==="string"),"ESQUEMA");
+  exigir(huellas.every(k=>pin(c[k])) && c.campana===campana,"REFERENCIAS");
+  exigir(enteros.every(k=>/^(0|[1-9][0-9]{0,18})$/.test(c[k]) && BigInt(c[k])<2n**63n)
+    && BigInt(c.n)>0n && BigInt(c.tamano)>0n && BigInt(c.tamano)<=16777216n
+    && BigInt(c.desde_ns)<BigInt(c.hasta_ns),"ENTEROS");
+  exigir(["C","R.server","R.receiver"].includes(c.actor),"ROL");
+  const clase=c.actor==="C"?"events":"receipts";
+  const partes=c.ruta.split("/");
+  exigir(c.slot===(c.actor==="C"?"K1":"K3") && c.bucket==="genesis-g6-f04-"+clase+"-2026" &&
+    partes.length===10 && partes.slice(0,7).join("/")==="/"+c.bucket+"/g6/f04/r76/"+clase+"/"+campana
+    && pin(partes[7]) && ["RESERVE","DISPATCH_CLAIM","SEAL_STAGED","SEAL_INTERRUPTED",
+          "ACCEPT","RESOLVE_NO_RETRY"].includes(partes[8]) && partes[9]===c.actor+".json","DESTINO");
+  return utf8("GENESIS/F04/B2/PUT/v1\0{"+campo.map(k=>JSON.stringify(k)+":"+
+    (enteros.includes(k)?c[k]:JSON.stringify(c[k]))).join(",")+"}");
+}
+
+async function abrir({par,publica,plan,instalacion,origen,contrastar,vigilar,relojNs}){
+  const pri=par.privateKey, pub=par.publicKey;
+  exigir(pri.type==="private" && pri.algorithm.name==="Ed25519" && !pri.extractable &&
+    pri.usages.length===1 && pri.usages[0]==="sign" && pin(publica) &&
+    hex(await crypto.subtle.exportKey("raw",pub))===publica &&
+    [plan,instalacion,origen].every(pin) &&
+    [contrastar,vigilar,relojNs].every(f=>typeof f==="function"),"VINCULACION");
+  let estado="libre",ultimo=-1n,anterior=0n;
+  const derechos=new Set(), rutas=new Set();
+  return async function firmar(mensaje,cuerpo){
+    if(estado!=="libre"){estado="bloqueado";throw new Error("HOLD_MOVIL_NO_DISPONIBLE");}
+    estado="ocupado";
+    try{
+      exigir(mensaje instanceof Uint8Array && mensaje.length<=4096 &&
+        cuerpo instanceof Uint8Array && cuerpo.length<=16777216,"TAMANO");
+      const msg=new Uint8Array(mensaje), datos=new Uint8Array(cuerpo);
+      const obtener=async()=>Object.freeze({...await contrastar()});
+      const c=await obtener();
+      exigir(igual(formato(c),msg) && c.plan===plan && c.instalacion===instalacion &&
+        c.origen===origen && BigInt(c.tamano)===BigInt(datos.length) &&
+        c.sha256===await hash(datos),"COTEJO");
+      exigir(BigInt(c.n)>anterior&&!derechos.has(c.derecho)&&!rutas.has(c.ruta),"REUSO");
+      const vigente=async()=>{
+        exigir(await vigilar()===true && igual(formato(await obtener()),msg),"COBERTURA");
+        const t=relojNs();
+        exigir(typeof t==="bigint" && t>=ultimo && t>=BigInt(c.desde_ns) &&
+                t<BigInt(c.hasta_ns) && estado==="ocupado","PLAZO");
+        ultimo=t;
+      };
+      await vigente();
+      anterior=BigInt(c.n); derechos.add(c.derecho); rutas.add(c.ruta);
+      const sig=new Uint8Array(await crypto.subtle.sign("Ed25519",pri,msg));
+      exigir(await crypto.subtle.verify("Ed25519",pub,sig,msg),"FIRMA");
+      await vigente();
+      estado="libre";
+      return sig;
+    } catch(e) {estado="bloqueado";throw e;}
+  };
+}
+// ---------- Bloque B ----------
+const b64 = b => btoa(String.fromCharCode(...b)).replaceAll("+","-").replaceAll("/","_").replace(/=+$/,"");
+const deb64 = s => { exigir(typeof s==="string" && /^[A-Za-z0-9_-]*$/.test(s),"FORMATO");
+  const t=atob(s.replaceAll("-","+").replaceAll("_","/")+"===".slice((s.length+3)%4));
+  return Uint8Array.from(t,ch=>ch.charCodeAt(0)); };
+const CERO="0".repeat(64);
+const OPER=[INSTALACION,ORIGEN,POLITICA,GENERACION,ALTA];
+const fase=()=>{ exigir(pin(PLAN),"REFERENCIAS");
+  if(OPER.every(x=>x===CERO)) return "A";
+  exigir(OPER.every(pin),"REFERENCIAS"); return "B"; };
+const relojNs = () => BigInt(Date.now())*1000000n;   // Época Unix en ns (precisión ms)
+
+// Solicitud F04R1: {"formato":"F04R1","contexto":{…16 campos texto…},"cuerpo":"<b64url>"}.
+// El mensaje NO viaja: se reconstruye aquí con formato(), así no hay nada que cotejar a ciegas.
+function leerSolicitud(texto){
+  exigir(typeof texto==="string" && texto.length<=23*1024*1024,"FORMATO");
+  let s; try{ s=JSON.parse(texto); }catch{ exigir(false,"FORMATO"); }
+  exigir(s && Object.keys(s).sort().join("|")==="contexto|cuerpo|formato" && s.formato==="F04R1","FORMATO");
+  const c=Object.freeze({...s.contexto});
+  const msg=formato(c), cuerpo=deb64(s.cuerpo);
+  return {c,msg,cuerpo};
+}
+
+// El consumo y el veto se confirman juntos. Una incidencia nunca se despeja al abrir.
+const INCIERTO="HOLD_MOVIL_RESULTADO_INCIERTO";
+function motivo(e){
+  const s=e?.message;
+  return typeof s==="string"&&/^HOLD_[A-Z0-9_]{1,90}$/.test(s)?s:"HOLD_MOVIL_FALLO_POSTCONSUMO";
+}
+async function constancia(alm){
+  const r=await alm.get("registro");
+  exigir(r&&typeof r.anterior==="string"&&Array.isArray(r.derechos)&&
+    Array.isArray(r.rutas)&&r.rutas.length===r.derechos.length&&
+    (r.detenido===null||typeof r.detenido==="string"),"REGISTRO");
+  const p=r.pendiente;
+  const bloqueado=r.detenido!==null||p!==undefined;
+  return Object.freeze({bloqueado,codigo:r.detenido??(bloqueado?INCIERTO:null),
+    tipo:p?.tipo??null,n:p?.n??null,referencia:p?.referencia??null,
+    usos:r.derechos.length,alta:r.alta!==null});
+}
+
+// R4. La revisión de pantalla es informativa. Cada decisión usa el registro de su transacción.
+async function sesion(alm){
+  exigir(fase()==="B","FASE_A_SOLO_VINCULO");
+  exigir(await estadoAlta(alm)==="COMPLETO","SIN_CLAVE");
+  const k=await alm.get("clave"); exigir(k && k.par && pin(k.publica),"SIN_CLAVE");
+  const recibo=await alm.get("recibo");
+  exigir(typeof alm.mutarRegistro==="function" && typeof recibo==="string","REGISTRO");
+  let actual=null, confirmado=false, ocupada=false, cerrada=false;
+  function valida(r){
+    exigir(r && typeof r.anterior==="string" && Array.isArray(r.derechos) &&
+      Array.isArray(r.rutas) && r.derechos.length===r.rutas.length &&
+      (r.alta===null||pin(r.alta)),"REGISTRO");
+    exigir(!cerrada && r.detenido===null && !Object.hasOwn(r,"pendiente"),"DETENIDO");
+    return r;
+  }
+  async function leer(){return valida(await alm.get("registro"));}
+  await leer();
+  const cambiar=f=>alm.mutarRegistro(k.publica,recibo,f);
+  const firmarSesion=await abrir({par:k.par,publica:k.publica,plan:PLAN,instalacion:INSTALACION,
+    origen:ORIGEN,contrastar:async()=>actual,vigilar:async()=>confirmado&&!cerrada,relojNs});
+  function admisible(r,c){
+    valida(r);
+    exigir(BigInt(c.n)>BigInt(r.anterior) && !r.derechos.includes(c.derecho)
+      && !r.rutas.includes(c.ruta),"REUSO");
+    const t=relojNs();
+    exigir(t>=BigInt(c.desde_ns) && t<BigInt(c.hasta_ns),"PLAZO");
+  }
+  async function detener(code){
+    cerrada=true; confirmado=false;
+    await cambiar(r=>r.detenido===null||r.detenido===INCIERTO?{...r,detenido:code}:r);
+  }
+  // No se mantiene ninguna transacción abierta durante WebCrypto.
+  // El veto, visible incluso para otra sesión abierta, precede a la emisión.
+  async function consumir(objeto,cambio,emitir){
+    exigir(!ocupada && !cerrada && actual!==null && actual===objeto,"COBERTURA");
+    ocupada=true;
+    const esAlta=objeto.acto==="ORIGEN";
+    const marca=esAlta?{tipo:"ALTA",n:null,referencia:objeto.contexto}:
+                       {tipo:"ESCRITURA",n:objeto.n,referencia:objeto.derecho};
+    let instantanea;
+    function propio(r){
+      exigir(!cerrada && r && r.detenido===INCIERTO &&
+        JSON.stringify(r)===instantanea,"DETENIDO");
+      return r;
+    }
+    function vigente(){
+      if(esAlta)return;
+      const t=relojNs();
+      exigir(t>=BigInt(objeto.desde_ns)&&t<BigInt(objeto.hasta_ns),"PLAZO");
+    }
+    try{
+      await cambiar(r=>{
+        if(r.detenido===INCIERTO&&r.pendiente?.tipo===marca.tipo&&
+           (esAlta||r.pendiente.referencia===marca.referencia))exigir(false,"REUSO");
+        const nuevo={...cambio(valida(r)),detenido:INCIERTO,pendiente:marca};
+        instantanea=JSON.stringify(nuevo);
+        return nuevo;
+      });
+      try{
+        confirmado=true;
+        propio(await alm.get("registro"));
+        const respuesta=await emitir();
+        propio(await alm.get("registro"));
+        vigente();
+        await cambiar(r=>{
+          propio(r);vigente();
+          const {pendiente,...resto}=r;
+          return {...resto,detenido:null};
+        });
+        return respuesta;
+      }catch(e){
+        cerrada=true;confirmado=false;
+        const causa=motivo(e);
+        try{
+          await cambiar(r=>{
+            exigir(r&&r.detenido===INCIERTO&&JSON.stringify(r)===instantanea,"DETENIDO");
+            return {...r,detenido:causa};
+          });
+        }catch(secundario){
+          // No reintentar. El registro previo ya tiene el veto y el derecho consumido.
+          const fallo=new Error(causa,{cause:e});
+          fallo.parada=motivo(secundario);
+          throw fallo;
+        }
+        throw e;
+      }
+    }finally{confirmado=false;actual=null;ocupada=false;}
+  }
+  return {
+    publica:k.publica,
+    async preparar(texto){
+      exigir(!ocupada,"NO_DISPONIBLE");
+      actual=null;
+      const q=leerSolicitud(texto);
+      exigir(q.c.plan===PLAN && q.c.instalacion===INSTALACION && q.c.origen===ORIGEN,"COTEJO");
+      const r=await leer();
+      exigir(!ocupada,"NO_DISPONIBLE");
+      admisible(r,q.c);
+      actual=q.c;return q;
+    },
+    async firmar(q){
+      return consumir(q.c,r=>{
+        admisible(r,q.c);
+        return {...r,anterior:q.c.n,derechos:[...r.derechos,q.c.derecho],rutas:[...r.rutas,q.c.ruta]};
+      },async()=>{
+        const sig=await firmarSesion(q.msg,q.cuerpo);
+        return "F04S1."+b64(sig)+"."+(await hash(q.msg)).slice(0,16);
+      });
+    },
+    async prepararAlta(texto){
+      exigir(!ocupada,"NO_DISPONIBLE");
+      actual=null;
+      let s;try{s=JSON.parse(texto);}catch{exigir(false,"FORMATO");}
+      exigir(s && Object.keys(s).sort().join("|")==="formato|reto" && s.formato==="F04O1" && pin(s.reto),"FORMATO");
+      const r=await leer();
+      exigir(!ocupada,"NO_DISPONIBLE");
+      exigir(r.alta===null,"REUSO");
+      const b={acto:"ORIGEN",ambito:AMBITO,campana,contexto:s.reto,generacion:GENERACION,
+               instalacion:INSTALACION,objetivo:ALTA,politica:POLITICA,rol:"Titular"};
+      actual=Object.freeze(b);return {alta:actual};
+    },
+    async firmarAlta(q){
+      return consumir(q.alta,r=>{
+        exigir(r.alta===null,"REUSO");
+        return {...r,alta:q.alta.contexto};
+      },async()=>{
+        const cuerpo=canon(q.alta);
+        const sig=new Uint8Array(await crypto.subtle.sign("Ed25519",k.par.privateKey,utf8(cuerpo)));
+        exigir(await crypto.subtle.verify("Ed25519",k.par.publicKey,sig,utf8(cuerpo)),"FIRMA");
+        return '{"cuerpo":'+cuerpo+',"firma":"'+hex(sig)+'"}';
+      });
+    },
+    detener
+  };
+}
+// JSON canónico de f04_trust.can para objetos planos de texto ASCII imprimible.
+function canon(o){
+  const ks=Object.keys(o).sort();
+  exigir(ks.every(k=>typeof o[k]==="string" && /^[\x20-\x7e]*$/.test(o[k]) && /^[a-z_]+$/.test(k)),"CANON");
+  return "{"+ks.map(k=>JSON.stringify(k)+":"+JSON.stringify(o[k])).join(",")+"}";
+}
+
+// Alta en UNA transacción: clave, registro y recibo público se guardan juntos o no se guarda nada.
+// alm.alta usa "add" (nunca sobrescribe): un alta previa, total o parcial, aborta la transacción entera.
+async function vincular(alm){
+  exigir(fase()==="A","FASE_B_SIN_VINCULO");
+  exigir(MODO==="OPERATIVO"||MODO==="ENSAYO","MODO");
+  exigir(await estadoAlta(alm)==="VACIO","YA_VINCULADO");
+  const par=await crypto.subtle.generateKey({name:"Ed25519"},false,["sign","verify"]);
+  exigir(par.privateKey.extractable===false,"CLAVE");
+  const raw=new Uint8Array(await crypto.subtle.exportKey("raw",par.publicKey));
+  const publica=hex(raw);
+  const prueba=new Uint8Array(await crypto.subtle.sign("Ed25519",par.privateKey,retoVinculo(raw)));
+  const recibo=PREFIJO+b64(raw)+"."+b64(prueba);
+  await alm.alta({clave:{par,publica},registro:{anterior:"0",derechos:[],rutas:[],alta:null,detenido:null},recibo});
+  return {publica, huella:(await hash(raw)), recibo};
+}
+const retoVinculo=raw=>new Uint8Array([...utf8("GENESIS/F04/MOVIL/VINCULO/3\0"+campana+"\0"+PLAN+"\0"+MODO),...raw]);
+// VACIO, COMPLETO o HOLD si hay un alta parcial (no debería existir; se detecta igualmente).
+async function estadoAlta(alm){
+  const v=[await alm.get("clave"),await alm.get("registro"),await alm.get("recibo")].map(x=>x!==undefined);
+  if(v.every(x=>!x)) return "VACIO";
+  exigir(v.every(x=>x),"ALTA_PARCIAL"); return "COMPLETO";
+}
+// Recupera el recibo guardado SIN regenerar ni volver a firmar: lo comprueba contra la clave custodiada.
+async function recuperar(alm){
+  exigir(await estadoAlta(alm)==="COMPLETO","SIN_CLAVE");
+  const k=await alm.get("clave"), recibo=await alm.get("recibo");
+  const partes=typeof recibo==="string"?recibo.split("."):[];
+  exigir(partes.length===3 && partes[0]+"."===PREFIJO,"RECIBO");
+  const raw=deb64(partes[1]), prueba=deb64(partes[2]);
+  exigir(raw.length===32 && prueba.length===64 && hex(raw)===k.publica &&
+    hex(await crypto.subtle.exportKey("raw",k.par.publicKey))===k.publica &&
+    await crypto.subtle.verify("Ed25519",k.par.publicKey,prueba,retoVinculo(raw)),"RECIBO");
+  return {publica:k.publica, huella:await hash(raw), recibo};
+}
+
+const api={constancia,formato,abrir,leerSolicitud,sesion,vincular,recuperar,estadoAlta,canon,fase,b64,deb64,hash,MODO};
+if(typeof document==="undefined"){ globalThis.F04V2=api; return; }
+
+// ---------- Almacén IndexedDB (sólo en modo app de pantalla de inicio) ----------
+const abrirDB=()=>new Promise((ok,ko)=>{const q=indexedDB.open(MODO==="ENSAYO"?"genesis-f04v2-ensayo":"genesis-f04v2",1);
+  q.onupgradeneeded=()=>q.result.createObjectStore("kv"); q.onsuccess=()=>ok(q.result); q.onerror=()=>ko(q.error);});
+const alm={
+  // Una lectura solo se da por buena tras el commit de su transacción.
+  async get(k){
+    const db=await abrirDB();
+    try{
+      return await new Promise((ok,ko)=>{
+        const t=db.transaction("kv"),q=t.objectStore("kv").get(k);
+        let valor,leido=false;
+        const fallo=()=>ko(new Error("HOLD_MOVIL_LECTURA_ABORTADA"));
+        t.onabort=fallo;
+        q.onerror=fallo;
+        q.onsuccess=()=>{valor=q.result;leido=true;};
+        t.oncomplete=()=>leido?ok(valor):fallo();
+      });
+    }finally{db.close();}
+  },
+  async alta(obj){const db=await abrirDB();return new Promise((ok,ko)=>{
+    let t; try{ t=db.transaction("kv","readwrite",{durability:"strict"}); }catch{ t=db.transaction("kv","readwrite"); }
+    t.oncomplete=()=>ok(); t.onabort=()=>ko(new Error("HOLD_MOVIL_ALTA_ABORTADA"));
+    // Un error síncrono (p. ej. DataCloneError) también aborta: sin abort explícito se confirmarían las anteriores.
+    try{ const st=t.objectStore("kv"); for(const [k,v] of Object.entries(obj)) st.add(v,k); }
+    catch(e){ try{t.abort();}catch{} ko(new Error("HOLD_MOVIL_ALTA_ABORTADA")); }}).finally(()=>db.close());},
+  // Una transacción readwrite para comprobar identidad, leer, decidir y consumir.
+  // Todas las peticiones se encolan en la propia transacción. f es síncrona.
+  async mutarRegistro(publica,recibo,f){
+    const db=await abrirDB();
+    try{
+      return await new Promise((ok,ko)=>{
+        let t,causa,escrito=false;
+        const fallo=()=>new Error("HOLD_MOVIL_REGISTRO_ABORTADO");
+        try{ t=db.transaction("kv","readwrite",{durability:"strict"}); }
+        catch{ t=db.transaction("kv","readwrite"); }
+        t.onabort=()=>ko(causa||fallo());
+        t.oncomplete=()=>escrito&&!causa?ok():ko(causa||fallo());
+        const abortar=e=>{
+          causa=e;
+          try{t.abort();}catch{ko(e);}
+        };
+        try{
+          const st=t.objectStore("kv");
+          const clave=st.get("clave"), prueba=st.get("recibo"), lectura=st.get("registro");
+          lectura.onsuccess=()=>{
+            try{
+              const r=lectura.result;
+              if(!r || !clave.result || typeof prueba.result!=="string")
+                throw new Error("HOLD_MOVIL_ALTA_PARCIAL");
+              if(clave.result.publica!==publica || prueba.result!==recibo)
+                throw new Error("HOLD_MOVIL_VINCULACION");
+              const nuevo=f(r);
+              if(!nuevo || typeof nuevo!=="object" || typeof nuevo.then==="function")
+                throw new Error("HOLD_MOVIL_REGISTRO");
+              st.put(nuevo,"registro");
+              escrito=true;
+            }catch(e){abortar(e);}
+          };
+        }catch(e){abortar(e);}
+      });
+    }finally{db.close();}
+  }
+};
+// ---------- Pantalla ----------
+const $=id=>document.getElementById(id);
+const ver=id=>{for(const s of document.querySelectorAll("section"))s.hidden=(s.id!==id);};
+const fallo=e=>{
+  $("salida").value="";
+  $("codigo").textContent=String(e?.message||e).replace("HOLD_MOVIL_","")+
+    (e?.parada?" / "+e.parada+" / PARADA INCIERTA":"");
+  ver("fallo");
+};
+const grupo=h=>h.slice(0,16).toUpperCase().match(/.{4}/g).join(" ");
+const completa=h=>h.toUpperCase().match(/.{16}/g).map(x=>x.match(/.{4}/g).join(" ")).join("\n");
+const hora=ns=>new Date(Number(BigInt(ns)/1000000n)).toLocaleTimeString("es-ES");
+async function inicio(){
+  try{
+    exigir(globalThis.isSecureContext && crypto?.subtle,"CONTEXTO");
+    if(navigator.standalone!==true){ver("instalar");return;}
+    const F=fase();
+    if(await estadoAlta(alm)==="VACIO"){ if(F==="A"){ver("vincular");return;} exigir(false,"SIN_CLAVE"); }
+    const k=await alm.get("clave");
+    const hk=await hash(Uint8Array.from(k.publica.match(/../g),x=>parseInt(x,16)));
+    $("pie").textContent=grupo(hk);
+    if(F==="A"){const v=await recuperar(alm);$("huella").textContent=completa(v.huella);$("vrecibo").value=v.recibo;ver("vinculado");return;}
+    const c=await constancia(alm);
+    if(c.bloqueado)throw new Error(c.codigo);
+    const s=await sesion(alm); let q=null;
+    ver("esperar");
+    $("archivo").onchange=async()=>{
+      try{
+        const f=$("archivo").files[0]; exigir(f && f.size<=23*1024*1024,"TAMANO");
+        const texto=await f.text();
+        if(/"formato"\s*:\s*"F04O1"/.test(texto)){
+          q=await s.prepararAlta(texto);
+          $("d_actor").textContent="Titular"; $("d_fase").textContent="ALTA · ORIGEN";
+          $("d_n").textContent="única"; $("d_res").textContent=grupo(q.alta.contexto);
+          $("d_bytes").textContent="—"; $("d_dest").textContent=grupo(q.alta.objetivo);
+          $("d_vig").textContent="—"; ver("revisar"); return;
+        }
+        q=await s.preparar(texto);
+        const p=q.c.ruta.split("/");
+        $("d_actor").textContent=q.c.actor; $("d_fase").textContent=p[8];
+        $("d_n").textContent=q.c.n; $("d_res").textContent=grupo(q.c.reserva);
+        $("d_bytes").textContent=q.c.tamano+" bytes · "+grupo(q.c.sha256);
+        $("d_dest").textContent=q.c.bucket+" · "+grupo(p[7]);
+        $("d_vig").textContent=hora(q.c.desde_ns)+" – "+hora(q.c.hasta_ns);
+        ver("revisar");
+      }catch(e){fallo(e);}
+    };
+    $("rechazar").onclick=async()=>{await s.detener("RECHAZO_TITULAR");$("codigo").textContent="RECHAZO_TITULAR";ver("fallo");};
+    $("firmar").onclick=async()=>{
+      $("firmar").disabled=true;
+      try{ $("salida").value=await (q.alta?s.firmarAlta(q):s.firmar(q)); ver("hecho"); }catch(e){fallo(e);}
+    };
+  }catch(e){fallo(e);}
+}
+$("crear").onclick=async()=>{
+  $("crear").disabled=true;
+  try{const v=await vincular(alm);$("huella").textContent=completa(v.huella);$("vrecibo").value=v.recibo;ver("vinculado");}
+  catch(e){fallo(e);}
+};
+for(const [b,t] of [["copiar1","vrecibo"],["copiar2","salida"]])
+  $(b).onclick=async()=>{try{await navigator.clipboard.writeText($(t).value);$(b).textContent="Copiado";}
+    catch{$(t).focus();$(t).select();}};
+inicio();
+})();
+</script></body></html>
