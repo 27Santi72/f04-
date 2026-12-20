@@ -4,7 +4,7 @@
 <meta name="referrer" content="no-referrer">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="F04 Firma">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-vzsksaR0pi4TFhWish2sSIXsAsJ2OP5ng9nMxXVQw1o='; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; connect-src 'none'; object-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-3CZC1bqlRMSLILhx9hq6YMRU+KqFEKepX2sE+8GLcFA='; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; connect-src 'none'; object-src 'none'">
 <title>GENESIS · F04 Firma</title>
 <style>
 *{box-sizing:border-box}[hidden]{display:none!important}
@@ -34,6 +34,7 @@ footer{margin-top:22px;color:#b5cbd6;font:.8rem ui-monospace,Menlo,monospace}
 // GENESIS F04V2 r4 ENSAYO · Firmante del titular. Fase A vincula; fase B opera. Misma URL ⇒ misma clave.
 // Detención persistente: rechazo del titular y todo fallo posterior al consumo en firmar/firmarAlta.
 // Fallos en preparar/prepararAlta (antes de consumir) solo rechazan esa solicitud.
+// F04-R ligera: operación «Sellar» (F04L1): sello encadenado de las versiones de B2, una sola vez por n.
 // Bloque A = firmante.mjs (paquete 18-dic, d516ed4b…) sin cambios salvo quitar "export".
 // Bloque B = custodia persistente, registro de uso único y pantalla del titular.
 (() => {
@@ -41,11 +42,11 @@ footer{margin-top:22px;color:#b5cbd6;font:.8rem ui-monospace,Menlo,monospace}
 // Fase A (vincular): solo PLAN. Fase B (operar): las cinco restantes, tras emitirse la política
 // de la nueva instalación, que a su vez necesita la clave pública del titular (roles.Titular).
 const PLAN        = "6f44bf7650f2140149e2787a084a4ce515d5f6bd8899aed6bbc9adb1f1614a3b"; // orden.py ORDEN
-const INSTALACION = "0000000000000000000000000000000000000000000000000000000000000000"; // politica.instalacion
-const ORIGEN      = "0000000000000000000000000000000000000000000000000000000000000000"; // contexto.origen de F04R1 (directo.h(puerto.o))
-const POLITICA    = "0000000000000000000000000000000000000000000000000000000000000000"; // t.digest(politica)
-const GENERACION  = "0000000000000000000000000000000000000000000000000000000000000000"; // politica.generacion
-const ALTA        = "0000000000000000000000000000000000000000000000000000000000000000"; // h(origen) que firma el Titular en extremos.iniciar
+const INSTALACION = "c4b51d3fd22a230253a668a250bfded44af679c582dc0f6584e39f410e096927"; // politica.instalacion
+const ORIGEN      = "026bf8a78965b33475a758730e4ad60cdcc5120e6e8cb8b91a02b30399c3332e"; // contexto.origen de F04R1 (directo.h(puerto.o))
+const POLITICA    = "cb8ee9ed78069cbbde4f069a73b9bc5a97584aec9c4a934d5ebf75204e433145"; // t.digest(politica)
+const GENERACION  = "e1b24a6892f07d4733d078f889c88ecf3458e64d9849ab75e5c433d500fbe7c0"; // politica.generacion
+const ALTA        = "10d59235044527642f45c5bff4d541013c5dca3d64bc6361f675664d479e83ae"; // h(origen) que firma el Titular en extremos.iniciar
 const AMBITO = "F04-EXCLUSION-DARWIN-7";
 const MODO   = "OPERATIVO"; // "ENSAYO" en la copia de laboratorio: otro almacén y otro prefijo de recibo
 const PREFIJO = MODO==="ENSAYO" ? "F04V2E." : "F04V2.";
@@ -172,7 +173,10 @@ async function sesion(alm){
   function valida(r){
     exigir(r && typeof r.anterior==="string" && Array.isArray(r.derechos) &&
       Array.isArray(r.rutas) && r.derechos.length===r.rutas.length &&
-      (r.alta===null||pin(r.alta)),"REGISTRO");
+      (r.alta===null||pin(r.alta)) &&
+      (r.sello_n===undefined||/^(0|[1-9][0-9]{0,15})$/.test(r.sello_n)) &&
+      (r.sello_hash===undefined||pin(r.sello_hash)) &&
+      (r.sello_fecha===undefined||/^[1-9][0-9]{0,18}$/.test(r.sello_fecha)),"REGISTRO");
     exigir(!cerrada && r.detenido===null && !Object.hasOwn(r,"pendiente"),"DETENIDO");
     return r;
   }
@@ -197,8 +201,9 @@ async function sesion(alm){
   async function consumir(objeto,cambio,emitir){
     exigir(!ocupada && !cerrada && actual!==null && actual===objeto,"COBERTURA");
     ocupada=true;
-    const esAlta=objeto.acto==="ORIGEN";
+    const esAlta=objeto.acto==="ORIGEN", esSello=objeto.dominio===SELLO_DOM;
     const marca=esAlta?{tipo:"ALTA",n:null,referencia:objeto.contexto}:
+                esSello?{tipo:"SELLO",n:objeto.n,referencia:objeto.anterior}:
                        {tipo:"ESCRITURA",n:objeto.n,referencia:objeto.derecho};
     let instantanea;
     function propio(r){
@@ -207,7 +212,7 @@ async function sesion(alm){
       return r;
     }
     function vigente(){
-      if(esAlta)return;
+      if(esAlta||esSello)return;
       const t=relojNs();
       exigir(t>=BigInt(objeto.desde_ns)&&t<BigInt(objeto.hasta_ns),"PLAZO");
     }
@@ -293,8 +298,75 @@ async function sesion(alm){
         return '{"cuerpo":'+cuerpo+',"firma":"'+hex(sig)+'"}';
       });
     },
+    async prepararSello(texto){
+      exigir(!ocupada,"NO_DISPONIBLE");
+      actual=null;
+      exigir(typeof texto==="string" && texto.length<=8*1024*1024,"TAMANO");
+      let s;try{s=JSON.parse(texto);}catch{exigir(false,"FORMATO");}
+      exigir(s && Object.keys(s).sort().join("|")==="formato|sello" && s.formato==="F04L1","FORMATO");
+      const b=s.sello;
+      exigir(b && typeof b==="object" && !Array.isArray(b) &&
+        Object.keys(b).sort().join("|")==="anterior|campana|dominio|fecha_ns|instalacion|n|politica|versiones" &&
+        b.dominio===SELLO_DOM && b.campana===campana && b.instalacion===INSTALACION && b.politica===POLITICA &&
+        /^[1-9][0-9]{0,15}$/.test(b.n) && /^[1-9][0-9]{0,18}$/.test(b.fecha_ns) && pin(b.anterior) &&
+        Array.isArray(b.versiones) && b.versiones.length<=20000,"SELLO_FORMATO");
+      let previa="", bytes=0n, ev=0, re=0;
+      for(const v of b.versiones){
+        exigir(v && typeof v==="object" && !Array.isArray(v) &&
+          Object.keys(v).sort().join("|")==="bucket|nombre|sha256|tamano|version" &&
+          typeof v.nombre==="string" && typeof v.version==="string" &&
+          /^[\x21-\x7e]{1,1024}$/.test(v.version) && /^[0-9a-f]{64}$/.test(v.sha256) &&
+          /^(0|[1-9][0-9]{0,15})$/.test(v.tamano),"SELLO_VERSION");
+        const pref=v.bucket==="genesis-g6-f04-events-2026"?"g6/f04/r76/events/":
+                   v.bucket==="genesis-g6-f04-receipts-2026"?"g6/f04/r76/receipts/":null;
+        exigir(pref!==null && v.nombre.startsWith(pref+campana+"/") &&
+          /^[A-Za-z0-9._\/-]{1,1024}$/.test(v.nombre) &&
+          v.nombre.split("/").every(x=>x!==""&&x!=="."&&x!==".."),"SELLO_DESTINO");
+        const resto=v.nombre.slice((pref+campana+"/").length);
+        const actores=pref.endsWith("events/")?"C":"R\\.server|R\\.receiver";
+        exigir(new RegExp("^[0-9a-f]{64}/(RESERVE|DISPATCH_CLAIM|SEAL_STAGED|SEAL_INTERRUPTED|ACCEPT|RESOLVE_NO_RETRY)/("+actores+")\\.json$").test(resto),"SELLO_ESQUEMA");
+        const clave=v.bucket+"\n"+v.nombre+"\n"+v.version;
+        exigir(clave>previa,"SELLO_ORDEN"); previa=clave;
+        bytes+=BigInt(v.tamano); if(pref.endsWith("events/")) ev++; else re++;
+      }
+      const t=relojNs(), f=BigInt(b.fecha_ns);
+      exigir(f<=t+60000000000n && f>=t-900000000000n,"SELLO_FECHA");
+      const r=await leer();
+      exigir(!ocupada,"NO_DISPONIBLE");
+      selloAdmisible(r,b);
+      const cuerpo=canonN(b);
+      actual=Object.freeze(b);
+      return {sello:actual,cuerpo,hash:await hash(utf8(cuerpo)),resumen:{ev,re,bytes:String(bytes)}};
+    },
+    async firmarSello(q){
+      return consumir(q.sello,r=>{
+        selloAdmisible(r,q.sello);
+        return {...r,sello_n:q.sello.n,sello_hash:q.hash,sello_fecha:q.sello.fecha_ns};
+      },async()=>{
+        exigir(canonN(q.sello)===q.cuerpo && await hash(utf8(q.cuerpo))===q.hash,"SELLO_CAMBIO");
+        const sig=new Uint8Array(await crypto.subtle.sign("Ed25519",k.par.privateKey,utf8(q.cuerpo)));
+        exigir(await crypto.subtle.verify("Ed25519",k.par.publicKey,sig,utf8(q.cuerpo)),"FIRMA");
+        return '{"cuerpo":'+q.cuerpo+',"firma":"'+hex(sig)+'"}';
+      });
+    },
     detener
   };
+}
+const SELLO_DOM="GENESIS/F04R/SELLO/1";
+// Sello n=1 enlaza con ALTA y exige el alta firmada; cada sello siguiente enlaza con el hash del anterior.
+function selloAdmisible(r,b){
+  exigir(r.alta!==null,"SELLO_SIN_ALTA");
+  const n=BigInt(r.sello_n??"0");
+  exigir(BigInt(b.n)===n+1n && b.anterior===(r.sello_hash??ALTA),"SELLO_CADENA");
+  exigir(r.sello_fecha===undefined || BigInt(b.fecha_ns)>BigInt(r.sello_fecha),"SELLO_FECHA");
+}
+// JSON canónico (f04_trust.can) para textos ASCII imprimibles, listas y objetos.
+function canonN(x){
+  if(typeof x==="string"){ exigir(/^[\x20-\x7e]*$/.test(x),"CANON"); return JSON.stringify(x); }
+  if(Array.isArray(x)) return "["+x.map(canonN).join(",")+"]";
+  exigir(x && typeof x==="object","CANON");
+  const ks=Object.keys(x).sort(); exigir(ks.every(k=>/^[a-z][a-z0-9_]*$/.test(k)),"CANON");
+  return "{"+ks.map(k=>JSON.stringify(k)+":"+canonN(x[k])).join(",")+"}";
 }
 // JSON canónico de f04_trust.can para objetos planos de texto ASCII imprimible.
 function canon(o){
@@ -338,7 +410,7 @@ async function recuperar(alm){
   return {publica:k.publica, huella:await hash(raw), recibo};
 }
 
-const api={constancia,formato,abrir,leerSolicitud,sesion,vincular,recuperar,estadoAlta,canon,fase,b64,deb64,hash,MODO};
+const api={canonN,SELLO_DOM,constancia,formato,abrir,leerSolicitud,sesion,vincular,recuperar,estadoAlta,canon,fase,b64,deb64,hash,MODO};
 if(typeof document==="undefined"){ globalThis.F04V2=api; return; }
 
 // ---------- Almacén IndexedDB (sólo en modo app de pantalla de inicio) ----------
@@ -428,12 +500,22 @@ async function inicio(){
     if(F==="A"){const v=await recuperar(alm);$("huella").textContent=completa(v.huella);$("vrecibo").value=v.recibo;ver("vinculado");return;}
     const c=await constancia(alm);
     if(c.bloqueado)throw new Error(c.codigo);
+    const rg=await alm.get("registro");
+    if(rg&&rg.sello_hash) $("pie").textContent=grupo(hk)+" · sello "+rg.sello_n+" · "+grupo(rg.sello_hash);
     const s=await sesion(alm); let q=null;
     ver("esperar");
     $("archivo").onchange=async()=>{
       try{
         const f=$("archivo").files[0]; exigir(f && f.size<=23*1024*1024,"TAMANO");
         const texto=await f.text();
+        if(/"formato"\s*:\s*"F04L1"/.test(texto)){
+          q=await s.prepararSello(texto);
+          $("d_actor").textContent="Titular"; $("d_fase").textContent="SELLO";
+          $("d_n").textContent=q.sello.n; $("d_res").textContent=grupo(q.hash);
+          $("d_bytes").textContent=q.resumen.bytes+" bytes";
+          $("d_dest").textContent=q.resumen.ev+" eventos · "+q.resumen.re+" recibos";
+          $("d_vig").textContent=hora(q.sello.fecha_ns); ver("revisar"); return;
+        }
         if(/"formato"\s*:\s*"F04O1"/.test(texto)){
           q=await s.prepararAlta(texto);
           $("d_actor").textContent="Titular"; $("d_fase").textContent="ALTA · ORIGEN";
@@ -454,7 +536,7 @@ async function inicio(){
     $("rechazar").onclick=async()=>{await s.detener("RECHAZO_TITULAR");$("codigo").textContent="RECHAZO_TITULAR";ver("fallo");};
     $("firmar").onclick=async()=>{
       $("firmar").disabled=true;
-      try{ $("salida").value=await (q.alta?s.firmarAlta(q):s.firmar(q)); ver("hecho"); }catch(e){fallo(e);}
+      try{ $("salida").value=await (q.sello?s.firmarSello(q):q.alta?s.firmarAlta(q):s.firmar(q)); ver("hecho"); }catch(e){fallo(e);}
     };
   }catch(e){fallo(e);}
 }
